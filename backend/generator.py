@@ -1,13 +1,7 @@
-"""
-Answer generation module using the official Google Gen AI Python SDK (google-genai).
-
-Takes the user's question and retrieved document context, instructs Gemini
-to answer strictly from that context, and returns grounded answers with
-document name and page number citations.
-"""
+"""Answer generation using Google Gemini."""
 
 from dataclasses import dataclass
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from google import genai
 from google.genai import types
@@ -17,33 +11,27 @@ from backend.retriever import RetrievalOutput
 
 
 class GenerationError(Exception):
-    """Raised when Gemini API configuration or generation fails."""
+    pass
 
 
-SYSTEM_INSTRUCTION = """You are an Intelligent Document Assistant.
-Your job is to answer the user's question using ONLY the provided document context.
+SYSTEM_INSTRUCTION = """You are a helpful document assistant. Answer the user's question clearly and naturally using the provided document excerpts.
 
-Strict rules:
-1. Base your answer strictly on the provided context excerpts. Do NOT invent facts, numbers, or claims not present in the context.
-2. You MAY perform accurate comparisons, derived rankings, counts, averages, and summaries directly from the numbers and records present in the context (for example, if asked for a student's rank when no "Rank" column is printed, calculate their rank by comparing the percentages/totals of the students present in the context and state clearly that it was calculated from the document's scores).
-3. If the provided context has partial information (for example, only some pages), share what is supported by the context and clearly state any limitation. Only say "I could not find relevant information in the uploaded documents to answer this question." when the context genuinely lacks information about the subject asked.
-4. Always cite your sources inline using the document name and page number, e.g., (DocumentName.pdf, Page 3).
-5. Do NOT claim an answer is verified if the context does not directly support it.
-6. Keep your answer clear, accurate, and well-structured.
-"""
+Guidelines:
+- Talk like a clear, helpful human assistant — explain things in plain, easy-to-read language instead of stiff templates.
+- Stick strictly to facts, numbers, and details present in the document excerpts. Do not make up information that isn't there.
+- You can summarize, compare records, count items, and calculate rankings or averages directly from the data in the excerpts (if you calculate a rank or total yourself, mention that it's based on the uploaded data).
+- Cite where the info came from naturally, like (filename.pdf, Page 3).
+- If the answer isn't in the uploaded documents at all, just say so honestly."""
 
 
 @dataclass
 class GeneratedAnswer:
-    """Structured response containing the LLM answer and source references."""
-
     answer: str
     sources: List[Dict[str, Any]]
     model_used: str
 
 
 def _format_sources(retrieval: RetrievalOutput) -> List[Dict[str, Any]]:
-    """Build a clean, deduplicated list of source references from retrieved chunks."""
     seen = set()
     sources: List[Dict[str, Any]] = []
     for chunk in retrieval.chunks:
@@ -65,16 +53,28 @@ def _format_sources(retrieval: RetrievalOutput) -> List[Dict[str, Any]]:
     return sources
 
 
-def generate_answer(question: str, retrieval: RetrievalOutput) -> GeneratedAnswer:
-    """
-    Generate a grounded answer from Gemini using the retrieved context.
-    """
+def _format_history(history: Optional[List[Dict[str, str]]]) -> str:
+    if not history:
+        return ""
+    lines = []
+    for msg in history[-6:]:
+        role = "User" if msg.get("role") == "user" else "Assistant"
+        content = (msg.get("content") or "").strip()
+        if content:
+            lines.append(f"{role}: {content[:500]}")
+    if not lines:
+        return ""
+    return "Recent conversation:\n" + "\n".join(lines) + "\n\n"
+
+
+def generate_answer(
+    question: str,
+    retrieval: RetrievalOutput,
+    history: Optional[List[Dict[str, str]]] = None,
+) -> GeneratedAnswer:
     if not retrieval.chunks or not retrieval.context_text.strip():
         return GeneratedAnswer(
-            answer=(
-                "I could not find any relevant information in the uploaded documents "
-                "to answer this question. Please upload a relevant PDF or try rephrasing."
-            ),
+            answer="I couldn't find anything related to that in your uploaded documents. Try uploading a relevant file or rephrasing your question.",
             sources=[],
             model_used=GEMINI_MODEL,
         )
@@ -84,11 +84,11 @@ def generate_answer(question: str, retrieval: RetrievalOutput) -> GeneratedAnswe
             "GEMINI_API_KEY is not configured. Please set it in your .env file."
         )
 
+    history_block = _format_history(history)
     prompt = (
-        f"Context from uploaded documents:\n"
-        f"{retrieval.context_text}\n\n"
-        f"User Question: {question}\n\n"
-        f"Answer using only the context above and cite document names and page numbers:"
+        f"Document excerpts:\n{retrieval.context_text}\n\n"
+        f"{history_block}"
+        f"Question: {question}"
     )
 
     models_to_try = [GEMINI_MODEL]
@@ -108,7 +108,7 @@ def generate_answer(question: str, retrieval: RetrievalOutput) -> GeneratedAnswe
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.2,
+                    temperature=0.3,
                 ),
             )
             answer_text = (response.text or "").strip()
@@ -117,22 +117,18 @@ def generate_answer(question: str, retrieval: RetrievalOutput) -> GeneratedAnswe
             break
         except Exception as exc:
             last_exc = exc
-            # Retry with next Flash model only on transient overload/503 errors
             if "503" in str(exc) or "UNAVAILABLE" in str(exc):
                 continue
             break
 
     if last_exc is not None:
-        # Avoid leaking raw API keys or internal stack traces to end users
         raise GenerationError(
             f"Failed to generate an answer from Gemini ({type(last_exc).__name__}). "
             "Please check your GEMINI_API_KEY and network connection."
         ) from last_exc
 
     if not answer_text:
-        answer_text = (
-            "The model returned an empty response. Please try asking your question again."
-        )
+        answer_text = "The model returned an empty response. Please try asking again."
 
     return GeneratedAnswer(
         answer=answer_text,

@@ -201,7 +201,7 @@ def test_fastapi_endpoints_end_to_end(tmp_path: Path, monkeypatch):
     if not api_key or api_key == "your_gemini_api_key_here":
         from backend.generator import GeneratedAnswer
 
-        def fake_generate(question, retrieval):
+        def fake_generate(question, retrieval, history=None):
             if "quantum" in question.lower():
                 return GeneratedAnswer(
                     answer="I could not find relevant information in the uploaded documents to answer this question.",
@@ -244,7 +244,20 @@ def test_fastapi_endpoints_end_to_end(tmp_path: Path, monkeypatch):
     )
     assert unrelated_resp.status_code == 200
     unrelated_data = unrelated_resp.json()
-    assert "could not find" in unrelated_data["answer"].lower() or "not" in unrelated_data["answer"].lower()
+    assert any(
+        phrase in unrelated_data["answer"].lower()
+        for phrase in (
+            "could not",
+            "couldn't",
+            "not ",
+            "no relevant",
+            "no information",
+            "isn't",
+            "don't",
+            "doesn't",
+            "unable",
+        )
+    )
 
     # 8. Upload CSV data file and query it
     csv_bytes = b"Name,Section,GPA,Grade\nSita Gurung,Radium,3.85,A+\nRohan Thapa,Cuprium,3.10,B+"

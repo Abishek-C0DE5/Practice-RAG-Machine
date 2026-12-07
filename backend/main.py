@@ -72,12 +72,16 @@ class DeleteResponse(BaseModel):
     message: str
 
 
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
-    question: str = Field(..., min_length=1, max_length=2000, description="User question")
-    top_k: int = Field(default=TOP_K, ge=1, le=20, description="Number of chunks to retrieve")
-    document_id: Optional[str] = Field(
-        default=None, description="Optional document_id to restrict search to one PDF"
-    )
+    question: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=TOP_K, ge=1, le=20)
+    document_id: Optional[str] = None
+    history: List[ChatMessage] = Field(default_factory=list)
 
 
 class SourceReference(BaseModel):
@@ -198,12 +202,26 @@ def ask_question(payload: ChatRequest) -> ChatResponse:
         )
 
     try:
+        # Include recent user question context for follow-ups like "what about his math marks?"
+        search_query = cleaned_question
+        if payload.history and len(cleaned_question.split()) <= 8:
+            last_user = next(
+                (m.content for m in reversed(payload.history) if m.role == "user"), ""
+            )
+            if last_user:
+                search_query = f"{last_user} {cleaned_question}"
+
         retrieval = retrieve_relevant_context(
-            question=cleaned_question,
+            question=search_query,
             top_k=payload.top_k,
             document_id=payload.document_id,
         )
-        generated = generate_answer(question=cleaned_question, retrieval=retrieval)
+        history_dicts = [{"role": m.role, "content": m.content} for m in payload.history]
+        generated = generate_answer(
+            question=cleaned_question,
+            retrieval=retrieval,
+            history=history_dicts,
+        )
         return ChatResponse(
             question=cleaned_question,
             answer=generated.answer,

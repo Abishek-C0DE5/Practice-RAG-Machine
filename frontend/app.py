@@ -385,10 +385,15 @@ if question:
         with st.chat_message("assistant"):
             with st.spinner("Searching documents..."):
                 try:
+                    recent_history = [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in st.session_state.messages[:-1][-6:]
+                    ]
                     payload = {
                         "question": question,
                         "top_k": top_k,
                         "document_id": selected_doc_id,
+                        "history": recent_history,
                     }
                     resp = requests.post(
                         f"{BACKEND_URL}/chat/ask",
