@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Data & Vector DB
+data/uploads/*
+!data/uploads/.gitkeep
+chroma_db/*
+!chroma_db/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
